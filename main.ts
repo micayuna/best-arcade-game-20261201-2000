@@ -4,15 +4,20 @@
 // runs write byte-identical bytes (no timestamps, no randomness).
 
 import { buildDossier } from './vendor/makefun-game.ts';
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = dirname(fileURLToPath(import.meta.url));
 const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-rmSync(outDir, { recursive: true, force: true });
+// The grader owns /output itself (a root-owned mount point) and runs us
+// as an unprivileged user, so we must never rm/chmod/rename outDir itself.
+// Create it if missing, then clear only the entries INSIDE it.
 mkdirSync(outDir, { recursive: true });
+for (const entry of readdirSync(outDir)) {
+  rmSync(join(outDir, entry), { recursive: true, force: true });
+}
 mkdirSync(join(outDir, 'game'), { recursive: true });
 mkdirSync(join(outDir, 'screenshots'), { recursive: true });
 
@@ -28,3 +33,21 @@ const dossier = buildDossier(outDir, {
   game_max_bytes: 50331648,
 });
 writeFileSync(join(outDir, 'dossier.json'), dossier);
+
+// The grader reads /output as a different user, so every file we leave
+// there must be world-readable (0644) and every directory world-readable
+// and enterable (0755). Copied files keep their source modes (0444 from
+// the read-only repo) and mkdirSync follows the process umask, so set
+// modes explicitly. Never touch outDir itself — only the entries inside it.
+function chmodTree(dir: string): void {
+  for (const entry of readdirSync(dir)) {
+    const path = join(dir, entry);
+    if (statSync(path).isDirectory()) {
+      chmodTree(path);
+      chmodSync(path, 0o755);
+    } else {
+      chmodSync(path, 0o644);
+    }
+  }
+}
+chmodTree(outDir);
